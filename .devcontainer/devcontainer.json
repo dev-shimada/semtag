@@ -1,0 +1,15 @@
+{
+  "name": "semtag",
+  "image": "ghcr.io/dev-shimada/golang-1.26-trixie:latest",
+  "workspaceFolder": "/workspace",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.Go",
+        "GitHub.copilot"
+      ]
+    }
+  },
+  "workspaceMount": "source=${localWorkspaceFolder}/,target=/workspace,type=bind,consistency=delegated",
+  "remoteUser": "root"
+}
