@@ -1,4 +1,12 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+
 version: 2
+
+before:
+  hooks:
+    - go mod tidy
+    - go generate ./...
 
 builds:
   - env:
@@ -6,27 +14,17 @@ builds:
     goos:
       - linux
       - darwin
-      - windows
-    goarch:
-      - amd64
-      - arm64
 
 archives:
-  - format: tar.gz
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    format_overrides:
-      - goos: windows
-        format: zip
-
-brews:
-  - repository:
-      owner: dev-shimada
-      name: homebrew-tap
-    homepage: "https://github.com/dev-shimada/semtag"
-    description: "CLI tool to interactively create and manage semver git tags"
-    license: "MIT"
-    install: |
-      bin.install "semtag"
+  - formats:
+      - tar.gz
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else }}{{ .Arch }}{{ end }}
+      {{- if .Arm }}v{{ .Arm }}{{ end }}
 
 changelog:
   sort: asc
@@ -34,3 +32,30 @@ changelog:
     exclude:
       - "^docs:"
       - "^test:"
+
+release:
+  footer: >-
+
+    ---
+
+    Released by [GoReleaser](https://github.com/goreleaser/goreleaser).
+
+homebrew_casks:
+  - name: "{{ .ProjectName }}"
+    description: "A CLI tool to interactively create and manage semver git tags"
+    homepage: "https://github.com/dev-shimada/{{ .ProjectName }}"
+
+    repository:
+      owner: dev-shimada
+      name: homebrew-{{ .ProjectName }}
+      branch: "{{ .ProjectName }}"
+      token: "{{ .Env.PRIVATE_GITHUB_TOKEN }}"
+
+      pull_request:
+        enabled: true
+        draft: false
+        base:
+          branch: main
+
+    binaries:
+      - "{{ .ProjectName }}"

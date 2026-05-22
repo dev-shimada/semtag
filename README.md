@@ -14,7 +14,7 @@ Git の semver タグを対話的に作成・管理する CLI ツール。
 ### Homebrew
 
 ```sh
-brew tap dev-shimada/tap
+brew tap dev-shimada/semtag
 brew install semtag
 ```
 
