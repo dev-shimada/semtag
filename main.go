@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dev-shimada/semtag/internal/bump"
 	"github.com/dev-shimada/semtag/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -218,11 +219,76 @@ func nextCandidates(current semver, exists bool) []candidate {
 	return candidates
 }
 
+// updateVersionFiles rewrites the version in files listed in .semtag.yaml
+// and commits the changes so the new tag points at the bumped files.
+// It is a no-op when no config file exists.
+func updateVersionFiles(tag string) error {
+	cfg, exists, err := bump.LoadConfig(".")
+	if err != nil {
+		return err
+	}
+	if !exists || len(cfg.Files) == 0 {
+		return nil
+	}
+
+	version := strings.TrimPrefix(tag, "v")
+	var changed []string
+	err = ui.RunWithSpinner("Updating version files", func() error {
+		var err error
+		changed, err = bump.UpdateFiles(cfg.Files, version)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("failed to update version files: %w", err)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+
+	err = ui.RunWithSpinner(fmt.Sprintf("Committing version bump to %s", tag), func() error {
+		args := append([]string{"commit", "-m", bumpCommitMessage(tag), "--"}, changed...)
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to commit version files: %w", err)
+	}
+	return nil
+}
+
 func createTag(tag string) error {
 	cmd := exec.Command("git", "tag", tag)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+func bumpCommitMessage(tag string) string {
+	return fmt.Sprintf("chore: bump version to %s", tag)
+}
+
+// isBumpCommitHead reports whether tag points at HEAD and HEAD is the
+// version bump commit semtag created for that tag.
+func isBumpCommitHead(tag string) (bool, error) {
+	tagHash, err := exec.Command("git", "rev-parse", tag+"^{commit}").Output()
+	if err != nil {
+		return false, fmt.Errorf("failed to resolve tag %s: %w", tag, err)
+	}
+	headHash, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		return false, fmt.Errorf("failed to resolve HEAD: %w", err)
+	}
+	if strings.TrimSpace(string(tagHash)) != strings.TrimSpace(string(headHash)) {
+		return false, nil
+	}
+
+	msg, err := exec.Command("git", "log", "-1", "--format=%s", "HEAD").Output()
+	if err != nil {
+		return false, fmt.Errorf("failed to read HEAD commit message: %w", err)
+	}
+	return strings.TrimSpace(string(msg)) == bumpCommitMessage(tag), nil
 }
 
 func deleteLatestTag() error {
@@ -235,11 +301,28 @@ func deleteLatestTag() error {
 	}
 
 	tag := latest.String()
+	revertBump, err := isBumpCommitHead(tag)
+	if err != nil {
+		return err
+	}
+
 	err = ui.RunWithSpinner(fmt.Sprintf("Deleting tag %s", tag), func() error {
 		return exec.Command("git", "tag", "-d", tag).Run()
 	})
 	if err != nil {
 		return fmt.Errorf("failed to delete tag %s: %w", tag, err)
+	}
+
+	if revertBump {
+		err = ui.RunWithSpinner(fmt.Sprintf("Reverting version bump commit for %s", tag), func() error {
+			if out, err := exec.Command("git", "reset", "--keep", "HEAD~1").CombinedOutput(); err != nil {
+				return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("failed to revert version bump commit: %w", err)
+		}
 	}
 	return nil
 }
@@ -288,6 +371,11 @@ func main() {
 
 			selected := candidates[idx].version
 			tag := selected.String()
+
+			if err := updateVersionFiles(tag); err != nil {
+				return err
+			}
+
 			err = ui.RunWithSpinner(fmt.Sprintf("Creating tag %s", tag), func() error {
 				return createTag(tag)
 			})
@@ -323,7 +411,50 @@ func main() {
 		},
 	}
 
+	var forceFlag bool
+
+	initCmd := &cobra.Command{
+		Use:   "init",
+		Short: "Scan the repository and generate .semtag.yaml",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const configPath = ".semtag.yaml"
+			if !forceFlag {
+				for _, name := range []string{".semtag.yaml", ".semtag.yml"} {
+					if _, err := os.Stat(name); err == nil {
+						return fmt.Errorf("%s already exists (use --force to overwrite)", name)
+					}
+				}
+			}
+
+			specs, err := bump.Scan(".")
+			if err != nil {
+				return err
+			}
+			if len(specs) == 0 {
+				fmt.Println("No version files detected. Nothing to do.")
+				return nil
+			}
+
+			if err := bump.WriteConfig(configPath, bump.Config{Files: specs}); err != nil {
+				return err
+			}
+
+			fmt.Printf("Created %s with %d file(s):\n", configPath, len(specs))
+			for _, s := range specs {
+				if s.Pattern == "" {
+					fmt.Printf("  %s\n", s.Path)
+				} else {
+					fmt.Printf("  %s (pattern: %s)\n", s.Path, s.Pattern)
+				}
+			}
+			fmt.Println("Review the file and remove entries you don't want to bump.")
+			return nil
+		},
+	}
+	initCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Overwrite an existing .semtag.yaml")
+
 	rootCmd.AddCommand(pushCmd)
+	rootCmd.AddCommand(initCmd)
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
